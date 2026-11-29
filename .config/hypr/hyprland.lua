@@ -234,6 +234,8 @@ hl.bind(mainMod .. " + SHIFT + l", hl.dsp.layout("swapcol r"))
 -- Switch workspaces
 hl.bind(mainMod .. " + j", hl.dsp.focus({ workspace = "+1" }), { description = "Next workspace" })
 hl.bind(mainMod .. " + k", hl.dsp.focus({ workspace = "-1" }), { description = "Previous workspace" })
+hl.bind(mainMod .. " + SHIFT + j", hl.dsp.window.move({ workspace = "+1" }), { description = "Move window to next workspace" })
+hl.bind(mainMod .. " + SHIFT + k", hl.dsp.window.move({ workspace = "-1" }), { description = "Move window to previous workspace" })
 
 -- Switch workspaces / move windows to workspaces
 for i = 1, 10 do
