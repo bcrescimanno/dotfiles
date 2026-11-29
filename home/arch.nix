@@ -26,9 +26,18 @@
     # BIOS, and that was the fix — not this cap. 4 × 4 stays because it keeps
     # total build threads near nproc. If liquidark crashes under a build,
     # check first whether EXPO is back on.
+    # min-free/max-free: the weekly nix.gc below can't absorb a bad week. On
+    # 2026-11-28, five days after its last run, 59 GiB of fresh build garbage had
+    # filled / and builds died with ENOSPC. Below 20 GiB free the daemon now
+    # collects garbage mid-build until 60 GiB are free. Only dead paths: it never
+    # removes generations. A user setting is enough because brian is trusted —
+    # checked against a private daemon, where an untrusted client's is ignored.
     xdg.configFile."nix/nix.conf".text = ''
       max-jobs = 4
       cores = 4
+
+      min-free = 21474836480
+      max-free = 64424509440
     '';
 
     # Nothing on Arch collects Nix garbage (NixOS hosts get nix.gc from the
