@@ -53,4 +53,31 @@
       options = "--delete-older-than 14d";
       persistent = true;
     };
+
+    # No core dumps from Bitwarden. It wipes memory on every vault lock by
+    # crashing its own renderer, and upstream zeroes the core limit only in the
+    # main process, so each lock wrote a renderer dump — possibly with vault
+    # data — to /var/lib/systemd/coredump and stalled the app ~25 s (432 of them
+    # by 2026-11-28). The limit has to be set before launch so every child
+    # inherits it. nixpkgs' wrapper does that (`ulimit -c 0`), so celes is fine;
+    # Arch's /opt build needs it on both launch paths: the autostart unit, and
+    # the menu entry (which shadows /usr/share/applications). Running
+    # `bitwarden` from a shell is not covered.
+    xdg.configFile."systemd/user/app-bitwarden@autostart.service.d/no-coredump.conf".text = ''
+      [Service]
+      LimitCORE=0
+    '';
+    xdg.dataFile."applications/bitwarden.desktop".text = ''
+      [Desktop Entry]
+      Name=Bitwarden
+      Exec=/usr/bin/prlimit --core=0:0 /usr/bin/bitwarden %U
+      Terminal=false
+      Type=Application
+      Icon=bitwarden
+      StartupWMClass=bitwarden
+      GenericName=Password Manager
+      Comment=A secure and free password manager for all of your devices.
+      MimeType=x-scheme-handler/bitwarden;
+      Categories=Utility;
+    '';
   }
