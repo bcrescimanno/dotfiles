@@ -1,14 +1,126 @@
 #!/bin/bash
-# Suspend the system unless Claude Code is running.
+# Suspend once nothing needs the machine awake.
 #
-# hypridle calls this at its suspend timeout. When a Claude Code session is
-# active we skip the suspend so a long-running task isn't interrupted by sleep.
-# The screen is still allowed to turn off, because the dpms listeners run
-# independently of this one.
+# hypridle fires its suspend timeout only once per idle period, so a single
+# check is not enough: if Claude Code is busy at that moment, nothing would ever
+# look again. hypridle starts suspend-when-idle.service, which runs this, and
+# on-resume stops it.
 #
-# The nix-wrapped binary's comm is ".claude-wrapped" (argv[0] is "claude").
-if pgrep -x .claude-wrapped >/dev/null 2>&1; then
-    exit 0
+# What keeps the machine awake:
+#   - a Claude session that is busy (no limit)
+#   - a Claude session with only a background command left ("shell"), for 4 h
+#   - a Claude session that went idle or began waiting for input < 30 min ago
+#   - an SSH terminal that was typed in < 30 min ago
+#   - a systemd block inhibitor on idle or sleep
+#   - anything about Claude that cannot be understood: the session files are
+#     undocumented, so a format change must leave the machine awake
+#
+# The screen being unlocked ends the loop. hypridle can skip on-resume while an
+# inhibitor is held, and suspending under someone typing must not be possible.
+#
+# `suspend-unless-claude --check` prints the reasons and exits 1 if there are
+# any. It never suspends.
+
+IDLE_GRACE=${IDLE_GRACE:-1800}
+SHELL_CAP=${SHELL_CAP:-14400}
+POLL=${POLL:-60}
+# After an attempt: time to reconnect following a wake, or before a retry.
+COOLDOWN=${COOLDOWN:-900}
+SESSIONS=${SESSIONS:-$HOME/.claude/sessions}
+SUSPEND=${SUSPEND:-$(dirname "$0")/safe-suspend}
+LOCKER=${LOCKER:-hyprlock}
+
+claude_reasons() {
+    local now f pid cmd line status since age spares=0 known=" "
+    now=$(date +%s)
+
+    for f in "$SESSIONS"/*.json; do
+        [[ -e $f ]] || continue
+        pid=${f##*/}; pid=${pid%.json}
+        # Files outlive a crashed process, and pids are reused.
+        cmd=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") || continue
+        [[ $cmd == *claude* ]] || continue
+        known+="$pid "
+
+        # "spare" is a pre-warmed process with no work.
+        if ! line=$(jq -er 'if .spare == true and .status == "idle" then "spare 0"
+                else "\(.status) \(.statusUpdatedAt / 1000 | floor)" end' "$f" 2>/dev/null); then
+            [[ -d /proc/$pid ]] && echo "claude $pid: unreadable session file"
+            continue
+        fi
+        read -r status since <<<"$line"
+        age=$((now - since))
+        case $status in
+            spare) ;;
+            idle|waiting) (( age < IDLE_GRACE )) && echo "claude $pid: $status for ${age}s" ;;
+            shell) (( age < SHELL_CAP )) && echo "claude $pid: background command for ${age}s" ;;
+            *) echo "claude $pid: $status" ;;
+        esac
+    done
+
+    # A Claude process with no session file, other than the supporting ones.
+    # (argv0 of some is "claude", but comm is ".claude-wrapped" for the rest.)
+    for pid in $(pgrep -x '\.claude-wrapped|claude'); do
+        [[ $known == *" $pid "* ]] && continue
+        cmd=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") || continue
+        case $cmd in
+            ''|*' daemon run '*|*claude-wrapped' agents '*|*' --bg-pty-host '*) ;;
+            *' --bg-spare '*) spares=$((spares + 1)) ;;
+            *) echo "claude $pid: no session file" ;;
+        esac
+    done
+    # The daemon keeps one spare that has no file until it is claimed. A claimed
+    # session has the same command line, so more than one means files are missing.
+    (( spares > 1 )) && echo "claude: $spares workers without session files"
+}
+
+# A terminal's atime is its last input, which is what w(1) reports as idle.
+ssh_reasons() {
+    local id props tty age
+    for id in $(loginctl list-sessions --no-legend | awk '{print $1}'); do
+        props=$(loginctl show-session "$id" -p Remote -p TTY 2>/dev/null) || continue
+        [[ $props == *Remote=yes* ]] || continue
+        tty=$(sed -n 's/^TTY=//p' <<<"$props")
+        [[ -n $tty && -e /dev/$tty ]] || continue
+        age=$(( $(date +%s) - $(stat -c %X "/dev/$tty") ))
+        (( age < IDLE_GRACE )) && echo "ssh $tty: typed in ${age}s ago"
+    done
+}
+
+inhibitor_reasons() {
+    local what
+    what=$(loginctl show-session --property=BlockInhibited --value 2>/dev/null)
+    [[ :$what: =~ :(idle|sleep): ]] && echo "block inhibitor: $what"
+}
+
+reasons() {
+    command -v jq >/dev/null || echo "jq not found"
+    claude_reasons
+    ssh_reasons
+    inhibitor_reasons
+}
+
+if [[ $1 == --check ]]; then
+    why=$(reasons)
+    [[ -z $why ]] && echo "nothing is keeping the machine awake" && exit 0
+    echo "$why"
+    exit 1
 fi
 
-exec "$(dirname "$0")/safe-suspend"
+last=
+while pgrep -x "$LOCKER" >/dev/null; do
+    why=$(reasons)
+    if [[ -n $why ]]; then
+        # Log when the set of blockers changes, not every minute.
+        key=$(sed -E 's/[0-9]+s( ago)?$//' <<<"$why")
+        [[ $key != "$last" ]] && echo "staying awake: ${why//$'\n'/; }"
+        last=$key
+        sleep "$POLL"
+    else
+        echo "suspending"
+        last=
+        "$SUSPEND"
+        sleep "$COOLDOWN"
+    fi
+done
+echo "screen is not locked; done"
