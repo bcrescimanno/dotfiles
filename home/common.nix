@@ -252,7 +252,6 @@
         }
     ];
     extraConfig = ''
-      set -g terminal-overrides ',xterm*:smcup@:rmcup@'
       bind C-Space send-prefix
       # Vim style pane selection
       bind h select-pane -L
