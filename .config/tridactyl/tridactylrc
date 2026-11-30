@@ -6,3 +6,7 @@ bind b fillcmdline bmarks
 
 " Tabs
 bind x tabclose
+
+" Theme: themes/dracula_custom.css beside this file (read through the native
+" messenger). It was set by hand on liquidark until 2026-11-29.
+colourscheme dracula_custom
