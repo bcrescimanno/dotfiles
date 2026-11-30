@@ -307,6 +307,8 @@
   home.file.".config/tridactyl/tridactylrc" = {
     source = ../.config/tridactyl/tridactylrc;
   };
+  home.file.".config/tridactyl/themes/dracula_custom.css".source =
+    ../.config/tridactyl/themes/dracula_custom.css;
 
   # ---------------------------------------------------------------------------
   # Bin scripts

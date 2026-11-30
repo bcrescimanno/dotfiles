@@ -16,6 +16,7 @@
   imports = [
     ../home/common.nix
     ../home/terminal.nix
+    ../home/firefox.nix
   ];
 
   dotfiles.configName = "brian@celes";

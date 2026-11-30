@@ -5,6 +5,7 @@
     ../home/common.nix
     ../home/arch.nix
     ../home/terminal.nix
+    ../home/firefox.nix
     ../home/wayland.nix
     ../home/red-tools.nix
     ../home/greeter.nix
