@@ -35,20 +35,25 @@ let
     fi
 
     trap 'exit 130' INT
+    # A login shell, so tmux is the home-manager one whose server is running.
+    # That tmux has Nix's ncurses, which does not search the distro's terminfo:
+    # on Arch it needs the path to know xterm-ghostty, or it exits at once. The
+    # empty first entry keeps the built-in search path.
+    far='export TERMINFO_DIRS=$TERMINFO_DIRS:/usr/share/terminfo; exec tmux -u new-session -A -s "$1"'
+
     connected=
     while :; do
       start=$SECONDS
-      # A login shell, so tmux is the home-manager one whose server is running.
-      ssh -t "$host" "exec zsh -lc 'exec tmux -u new-session -A -s \"\$1\"' remote $(printf %q "$session")"
+      ssh -t "$host" "exec zsh -lc $(printf %q "$far") remote $(printf %q "$session")"
       rc=$?
-      [ "$rc" -eq 255 ] || exit "$rc"
+      [ "$rc" -ne 0 ] || exit 0
       if [ $((SECONDS - start)) -ge 90 ]; then connected=1; fi
       # The far tmux client died without restoring the screen or mouse mode.
       printf '\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[?2004l\e[?1049l\e[?25h'
-      if [ -z "$connected" ]; then
-        # Keep a window opened by the launcher up long enough to read ssh's error.
-        read -rp "Could not connect to $host. Press Enter to close. " _ || true
-        exit 255
+      if [ "$rc" -ne 255 ] || [ -z "$connected" ]; then
+        # Keep a window opened by the launcher up long enough to read the error.
+        read -rp "Session on $host failed (exit $rc). Press Enter to close. " _ || true
+        exit "$rc"
       fi
       echo "Connection to $host lost; reconnecting (Ctrl-C to stop)."
       sleep 3
