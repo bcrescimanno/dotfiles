@@ -77,6 +77,15 @@ in
     recursive = true;
   };
 
+  # Started and stopped by hypridle; see the script.
+  systemd.user.services.suspend-when-idle = {
+    Unit.Description = "Suspend once Claude Code and SSH are idle";
+    Service = {
+      ExecStart = "%h/.config/bin/suspend-unless-claude";
+      Environment = [ "PATH=${lib.makeBinPath [ pkgs.jq ]}:/usr/local/bin:/usr/bin" ];
+    };
+  };
+
   home.file.".config/mako" = {
     source = ../.config/mako;
     recursive = true;
