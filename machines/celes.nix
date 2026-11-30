@@ -25,6 +25,10 @@
   # system package in hosts/celes.nix. See home/ssh-agent.nix.
   dotfiles.sshAgent = "bitwarden";
 
+  # `remote`: liquidark's tmux in its own window, approving its commits and
+  # ssh with this machine's Bitwarden. See home/remote-session.nix.
+  dotfiles.remoteHosts = [ "liquidark" ];
+
   home.username = "brian";
   home.homeDirectory = "/home/brian";
 

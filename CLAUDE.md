@@ -147,6 +147,10 @@ git config --show-origin --get gpg.ssh.allowedSignersFile
 An unmanaged `~/.gitconfig` is read *after* `~/.config/git/config` and wins, so
 a stale entry there silently overrides the one home-manager writes.
 
+### Remote Sessions
+
+`remote [host] [session]` (`home/remote-session.nix`, enabled per machine with `dotfiles.remoteHosts`) attaches to another machine's tmux without nesting and forwards the local Bitwarden agent there. On the far side `home/ssh-agent.nix` prefers a forwarded agent that answers over the local Bitwarden, checked on every ssh and every signature. So a commit made on liquidark from a celes session is approved on celes. To see which agent would be used: `ssh -G github.com | grep identityagent`.
+
 ### CI
 
 Two workflows, both driven by scripts in `.github/scripts/` that also run locally.
