@@ -9,7 +9,7 @@
 {
   # The `hms` command. Each machine sets dotfiles.configName to say which
   # homeConfigurations entry it is.
-  imports = [ ./hms.nix ./ssh-agent.nix ];
+  imports = [ ./hms.nix ./ssh-agent.nix ./remote-session.nix ];
 
   # ---------------------------------------------------------------------------
   # Home-manager basics

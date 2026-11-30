@@ -20,6 +20,15 @@
 # thing by pointing SSH_AUTH_SOCK at the Bitwarden socket for that one call,
 # leaving the rest of the session alone.
 #
+# Away from the machine, its Bitwarden cannot be unlocked or approve anything.
+# So when you are logged in over ssh with your agent forwarded (see
+# remote-session.nix), that agent is used instead and the prompts appear where
+# you are. The choice is made on every ssh and every signature, by probing the
+# sockets sshd left in ~/.ssh/agent, so it also applies to processes that
+# started before you connected (tmux panes, Claude sessions), and reverts to
+# the local Bitwarden once the connection is gone. A forwarded agent that is
+# alive always wins: back at the desk, close the remote window first.
+#
 # The 1Password branch deliberately sets no gpg.ssh.program: those machines
 # still carry theirs in an unmanaged ~/.gitconfig. ~/.gitconfig is read AFTER
 # ~/.config/git/config and wins, so on a machine switched to Bitwarden the
@@ -36,8 +45,16 @@ let
 
   bitwardenSocket = "${config.home.homeDirectory}/.bitwarden-ssh-agent.sock";
 
+  # A symlink, kept pointing at the live forwarded agent by findForwarded.
+  forwardedSocket = "${config.home.homeDirectory}/.ssh/forwarded-agent.sock";
+  findForwarded = "${pkgs.perl}/bin/perl ${./forwarded-agent.pl} ${forwardedSocket} 2>/dev/null";
+
   bwSshSign = pkgs.writeShellScript "bw-ssh-sign" ''
-    export SSH_AUTH_SOCK=${bitwardenSocket}
+    if ${findForwarded}; then
+      export SSH_AUTH_SOCK=${forwardedSocket}
+    else
+      export SSH_AUTH_SOCK=${bitwardenSocket}
+    fi
     exec ${pkgs.openssh}/bin/ssh-keygen "$@"
   '';
 
@@ -66,6 +83,15 @@ in
         then "~/Library/Group\\ Containers/2BUA8C4S2C.com.1password/t/agent.sock"
         else "~/.1password/agent.sock";
     }
+
+    # Home Manager writes "*" last, and ssh takes the first IdentityAgent it
+    # meets, so this one wins whenever its Match holds.
+    (lib.mkIf (cfg == "bitwarden") {
+      programs.ssh.settings.forwarded-agent = {
+        header = ''Match exec "${findForwarded}"'';
+        IdentityAgent = "~/.ssh/forwarded-agent.sock";
+      };
+    })
 
     # Written as a raw file, NOT via programs.git.settings: programs.git is
     # not enabled in this repo (common.nix sets settings but never `enable`),
