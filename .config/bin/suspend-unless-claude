@@ -10,7 +10,10 @@
 #   - a Claude session that is busy (no limit)
 #   - a Claude session with only a background command left ("shell"), for 4 h
 #   - a Claude session that went idle or began waiting for input < 30 min ago
-#   - an SSH terminal that was typed in < 30 min ago
+#   - a login terminal (SSH or a text VT) that was typed in < 30 min ago
+#   - a resume < 15 min ago, whoever asked for that suspend. Without this, a
+#     loop asleep in its poll wakes with the machine, sees hours of idle time
+#     and suspends again while the monitor is still coming back (2026-11-30).
 #   - a systemd block inhibitor on idle or sleep
 #   - anything about Claude that cannot be understood: the session files are
 #     undocumented, so a format change must leave the machine awake
@@ -24,11 +27,13 @@
 IDLE_GRACE=${IDLE_GRACE:-1800}
 SHELL_CAP=${SHELL_CAP:-14400}
 POLL=${POLL:-60}
-# After an attempt: time to reconnect following a wake, or before a retry.
+# After a resume: time to reconnect. Also the delay before retrying a suspend.
 COOLDOWN=${COOLDOWN:-900}
+SETTLE=${SETTLE:-5}
 SESSIONS=${SESSIONS:-$HOME/.claude/sessions}
 SUSPEND=${SUSPEND:-$(dirname "$0")/safe-suspend}
 LOCKER=${LOCKER:-hyprlock}
+LOCK=${LOCK:-$XDG_RUNTIME_DIR/suspend-unless-claude.lock}
 
 claude_reasons() {
     local now f pid cmd line status since age spares=0 known=" "
@@ -75,16 +80,25 @@ claude_reasons() {
 }
 
 # A terminal's atime is its last input, which is what w(1) reports as idle.
-ssh_reasons() {
-    local id props tty age
+terminal_reasons() {
+    local id tty age
     for id in $(loginctl list-sessions --no-legend | awk '{print $1}'); do
-        props=$(loginctl show-session "$id" -p Remote -p TTY 2>/dev/null) || continue
-        [[ $props == *Remote=yes* ]] || continue
-        tty=$(sed -n 's/^TTY=//p' <<<"$props")
+        tty=$(loginctl show-session "$id" -p TTY --value 2>/dev/null) || continue
         [[ -n $tty && -e /dev/$tty ]] || continue
         age=$(( $(date +%s) - $(stat -c %X "/dev/$tty") ))
-        (( age < IDLE_GRACE )) && echo "ssh $tty: typed in ${age}s ago"
+        (( age < IDLE_GRACE )) && echo "terminal $tty: typed in ${age}s ago"
     done
+}
+
+# From the kernel log, because systemd forgets when systemd-suspend.service ran
+# as soon as it unloads the unit.
+resume_reasons() {
+    local at age
+    at=$(journalctl -b -k -q -n 1 -o short-unix -g 'PM: suspend exit' 2>/dev/null)
+    at=${at%%.*}
+    [[ $at =~ ^[0-9]+$ ]] || return
+    age=$(( $(date +%s) - at ))
+    (( age < COOLDOWN )) && echo "resumed ${age}s ago"
 }
 
 inhibitor_reasons() {
@@ -96,7 +110,8 @@ inhibitor_reasons() {
 reasons() {
     command -v jq >/dev/null || echo "jq not found"
     claude_reasons
-    ssh_reasons
+    terminal_reasons
+    resume_reasons
     inhibitor_reasons
 }
 
@@ -107,20 +122,35 @@ if [[ $1 == --check ]]; then
     exit 1
 fi
 
+# Only one loop. Children must not inherit the lock, or an orphaned sleep would
+# hold it after this exits.
+exec 9>"$LOCK"
+if ! flock -n 9; then
+    echo "already running"
+    exit 0
+fi
+
 last=
 while pgrep -x "$LOCKER" >/dev/null; do
     why=$(reasons)
+    if [[ -z $why ]]; then
+        # Look twice: this may be the first moment after a resume, before the
+        # log says so, or someone may have just unlocked.
+        sleep "$SETTLE" 9>&-
+        pgrep -x "$LOCKER" >/dev/null || break
+        why=$(reasons)
+    fi
     if [[ -n $why ]]; then
         # Log when the set of blockers changes, not every minute.
         key=$(sed -E 's/[0-9]+s( ago)?$//' <<<"$why")
         [[ $key != "$last" ]] && echo "staying awake: ${why//$'\n'/; }"
         last=$key
-        sleep "$POLL"
+        sleep "$POLL" 9>&-
     else
         echo "suspending"
         last=
-        "$SUSPEND"
-        sleep "$COOLDOWN"
+        "$SUSPEND" 9>&-
+        sleep "$COOLDOWN" 9>&-
     fi
 done
 echo "screen is not locked; done"

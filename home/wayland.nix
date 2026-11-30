@@ -79,7 +79,7 @@ in
 
   # Started and stopped by hypridle; see the script.
   systemd.user.services.suspend-when-idle = {
-    Unit.Description = "Suspend once Claude Code and SSH are idle";
+    Unit.Description = "Suspend once Claude Code and terminals are idle";
     Service = {
       ExecStart = "%h/.config/bin/suspend-unless-claude";
       Environment = [ "PATH=${lib.makeBinPath [ pkgs.jq ]}:/usr/local/bin:/usr/bin" ];
