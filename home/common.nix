@@ -111,7 +111,7 @@
     ];
 
     # Keybindings — replaces the bindkey lines
-    initContent = ''
+    initContent = lib.mkMerge [ ''
       # Reduce ESC timeout from 400ms to 10ms so command mode feels instant
       KEYTIMEOUT=1
 
@@ -141,7 +141,29 @@
       # The deploy script there wraps deploy-rs with the correct arguments.
       # This is a no-op on machines that don't have the repo (Pis, mac).
       [[ -d ~/code/homelab-nix/scripts ]] && path=("$HOME/code/homelab-nix/scripts" $path)
-    '';
+    ''
+    # Oh My Posh calls this before every prompt; its init defines a no-op, so
+    # this has to come after it. It replaces oh-my-posh's own SSHSession, which
+    # goes by SSH_CONNECTION. In tmux that says who attached before the shell
+    # started: after one `remote` from another machine every new pane claimed to
+    # be remote, long after the connection was gone. So ask who is here now —
+    # the most recently active client — and fall back to the variable outside
+    # tmux, with nobody attached, or without /proc (macOS).
+    (lib.mkAfter ''
+      set_poshcontext() {
+        local remote="''${SSH_CONNECTION:-}" pid environ
+        if [[ -n "''${TMUX:-}" ]]; then
+          pid="$(tmux display-message -p '#{client_pid}' 2>/dev/null)"
+          if [[ -n "$pid" && -r "/proc/$pid/environ" ]] &&
+              environ="$(cat "/proc/$pid/environ" 2>/dev/null | tr '\0' '\n')" &&
+              [[ -n "$environ" ]]; then
+            remote=
+            [[ $'\n'"$environ" == *$'\n'SSH_CONNECTION=* ]] && remote=1
+          fi
+        fi
+        if [[ -n "$remote" ]]; then export PROMPT_REMOTE=1; else unset PROMPT_REMOTE; fi
+      }
+    '') ];
 
     # Replaces the alias lines
     shellAliases = {
