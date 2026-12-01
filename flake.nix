@@ -63,6 +63,10 @@
           ./machines/orthanc.nix
         ];
 
+        "brian@liquidark-nixos" = mkHome "x86_64-linux" [
+          ./machines/liquidark-nixos.nix
+        ];
+
         "brian@celes" = mkHome "x86_64-linux" [
           ./machines/celes.nix
         ];
@@ -86,6 +90,8 @@
           self.homeConfigurations."brian@terra".activationPackage;
         x86_64-linux."brian@orthanc" =
           self.homeConfigurations."brian@orthanc".activationPackage;
+        x86_64-linux."brian@liquidark-nixos" =
+          self.homeConfigurations."brian@liquidark-nixos".activationPackage;
         x86_64-linux."brian@celes" =
           self.homeConfigurations."brian@celes".activationPackage;
       };

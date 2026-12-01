@@ -60,6 +60,7 @@ Machine configs in `machines/` compose `home/` modules:
 | Config | System | Profile |
 |---|---|---|
 | `brian@liquidark` | x86_64-linux | common + arch + terminal + firefox + xdg + qsynth + wayland + red-tools + greeter |
+| `brian@liquidark-nixos` | x86_64-linux | common + terminal + firefox + red-tools + xdg + qsynth (NixOS + Plasma 6, via homelab-nix; on trial beside the Arch install) |
 | `brian@celes` | x86_64-linux | common + terminal (NixOS + Plasma 6, via homelab-nix) |
 | `brian@terra` | x86_64-linux | common (NixOS, via homelab-nix) |
 | `brian@orthanc` | x86_64-linux | common + dev-tools + headless |
