@@ -1,7 +1,7 @@
 # home/terminal.nix — terminal emulator configuration.
 #
 # Cross-platform: imported by all machines with a graphical environment.
-# Handles Ghostty and Alacritty config symlinking.
+# Handles the Ghostty, Halloy and Vesktop configs.
 
 { config, pkgs, lib, ... }:
 
@@ -33,11 +33,6 @@ let
   '';
 in
 {
-  home.file.".config/alacritty" = {
-    source = ../.config/alacritty;
-    recursive = true;
-  };
-
   home.file.".config/ghostty/config" = {
     text = ghosttyConfig;
   };

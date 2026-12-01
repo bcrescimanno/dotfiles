@@ -17,9 +17,24 @@ let
   wrapScript = name: pkgs.writeShellScriptBin name ''
     exec ${redToolsPython}/bin/python3 ${redToolsDir}/${name} "$@"
   '';
+  # wine and systemd-inhibit come from the system.
+  eac = pkgs.writeShellScript "exact-audio-copy" ''
+    export WINEPREFIX="$HOME/.local/share/eac"
+    exec systemd-inhibit --what=sleep:idle --who="Exact Audio Copy" --why="Ripping audio" \
+      wine "$WINEPREFIX/drive_c/Program Files (x86)/Exact Audio Copy/EAC.exe"
+  '';
 in
 
 {
+  # The icon is in ~/.local/share/icons, where Wine extracted it.
+  xdg.desktopEntries.exact-audio-copy = {
+    name = "Exact Audio Copy";
+    comment = "Create Perfect CD Copies";
+    exec = "${eac}";
+    icon = "14A2_EAC.0";
+    categories = [ "AudioVideo" "Audio" ];
+  };
+
   home.packages = [
     pkgs.chromaprint           # fpcalc binary — required by beets chroma plugin
     (wrapScript "eac-to-flac")

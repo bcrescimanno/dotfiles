@@ -4,7 +4,7 @@
 # adds what it leaves out, the toolbar layout: .config/firefox/user.js opts it
 # in, and the layout itself then travels through Sync in both directions.
 # Tridactyl's rc and theme come from common.nix; it needs a native messenger to
-# read them (liquidark: installed by hand in ~/.local/share/tridactyl; celes:
+# read them (liquidark: in its machine file; celes:
 # programs.firefox.nativeMessagingHosts in homelab-nix).
 #
 # - Firefox reads a layout only at startup, so a synced change appears at the

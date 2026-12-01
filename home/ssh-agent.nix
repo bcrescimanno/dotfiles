@@ -122,6 +122,9 @@ in
           program = "${bwSshSign}";
         };
         commit.gpgsign = true;
+        init.defaultBranch = "main";
+        user.name = "Brian Crescimanno";
+        user.email = signingIdentity;
         # Which key to sign with, given inline ("key::") so it never depends on
         # an unmanaged ~/.gitconfig. Without it git refuses to sign at all.
         user.signingkey = "key::${signingKey}";

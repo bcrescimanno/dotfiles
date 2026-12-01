@@ -8,6 +8,8 @@
     ../home/firefox.nix
     ../home/wayland.nix
     ../home/red-tools.nix
+    ../home/xdg.nix
+    ../home/qsynth.nix
     ../home/greeter.nix
   ];
 
@@ -39,6 +41,20 @@
     	vrr = 0,
     })
   '';
+
+  # The music share on erebor (NFS, mounted by the system). force replaces an
+  # existing link, but never a real directory.
+  home.file."Music" = {
+    source = config.lib.file.mkOutOfStoreSymlink "/mnt/erebor/media/music";
+    force = true;
+  };
+
+  # Tridactyl reads its rc and theme only through this. Linked as one file, so
+  # Bitwarden can keep writing its own manifest beside it.
+  home.file.".mozilla/native-messaging-hosts/tridactyl.json" = {
+    source = "${pkgs.tridactyl-native}/lib/mozilla/native-messaging-hosts/tridactyl.json";
+    force = true;
+  };
 
   services.mpd = {
     enable = true;
