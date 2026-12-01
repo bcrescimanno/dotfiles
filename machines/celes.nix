@@ -6,7 +6,7 @@
 # No wayland.nix: the desktop is Plasma, configured by its own defaults, so
 # Hyprland, Quickshell, uwsm and the hypridle battery/AC split do not apply —
 # Plasma's power settings own idle and per-source brightness now. No arch.nix.
-# terminal.nix stays for the Ghostty/Alacritty/Vesktop configs; on NixOS the
+# terminal.nix stays for the Ghostty/Vesktop configs; on NixOS the
 # apps themselves come from home.packages below (on Arch, pacman installed
 # them). The JetBrainsMono Nerd Font Ghostty asks for, and Lutris (it pulls in
 # unfree Steam runtime pieces, which only the host allows), are in

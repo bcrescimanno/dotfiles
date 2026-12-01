@@ -47,7 +47,9 @@ Machine configs in `machines/` compose `home/` modules:
 - `home/hms.nix` — imported by common.nix: defines `hms`. Each machine sets `dotfiles.configName = "brian@<machine>"` so it knows what to build
 - `home/arch.nix` — Arch Linux only: adds archlinux OMZ plugin
 - `home/darwin.nix` — macOS only: Ghostty Application Support path, font-size override
-- `home/terminal.nix` — all graphical machines: Ghostty, Alacritty
+- `home/terminal.nix` — all graphical machines: Ghostty, Halloy, Vesktop
+- `home/xdg.nix` — liquidark: default apps and standard folders
+- `home/qsynth.nix` — liquidark: start/stop scripts Lutris runs around EverQuest
 - `home/wayland.nix` — Linux/Wayland only: Hyprland, Quickshell, Mako, wleave, uwsm, elephant
 - `home/dev-tools.nix` — dev packages (gcc, nodejs, python3, etc.) — not used on Arch to avoid conflicts with system packages
 - `home/headless.nix` — headless/server profile: minimal server tools only
@@ -57,7 +59,7 @@ Machine configs in `machines/` compose `home/` modules:
 
 | Config | System | Profile |
 |---|---|---|
-| `brian@liquidark` | x86_64-linux | common + arch + terminal + wayland + red-tools + greeter |
+| `brian@liquidark` | x86_64-linux | common + arch + terminal + firefox + xdg + qsynth + wayland + red-tools + greeter |
 | `brian@celes` | x86_64-linux | common + terminal (NixOS + Plasma 6, via homelab-nix) |
 | `brian@terra` | x86_64-linux | common (NixOS, via homelab-nix) |
 | `brian@orthanc` | x86_64-linux | common + dev-tools + headless |
@@ -70,7 +72,7 @@ Adding a machine means three edits: a file in `machines/` (including `dotfiles.c
 
 ### Config Files
 
-`.config/` contains the raw config files for GUI apps (Hyprland, Ghostty, Alacritty, etc.). These are linked into `~/.config/` via `home.file`. Editing them in the repo takes effect after `home-manager switch`.
+`.config/` contains the raw config files for GUI apps (Hyprland, Ghostty, etc.). These are linked into `~/.config/` via `home.file`. Editing them in the repo takes effect after `home-manager switch`.
 
 Two configs live in separate repos and are symlinked via `mkOutOfStoreSymlink` so edits are live without re-running home-manager:
 
