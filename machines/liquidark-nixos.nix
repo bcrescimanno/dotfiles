@@ -7,6 +7,7 @@
     ../home/common.nix
     ../home/terminal.nix
     ../home/firefox.nix
+    ../home/mail.nix
     ../home/red-tools.nix
     ../home/xdg.nix
     ../home/qsynth.nix
