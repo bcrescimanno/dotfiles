@@ -11,8 +11,21 @@
 #
 #   secret-tool store --label='iCloud mail' service icloud-mail
 #
-# then `mail-sync` (or wait for the timer). The first sync downloads the
-# whole mailbox and can take a while.
+# then `mail-sync` (or wait for the timer).
+#
+# Two lanes, so the inbox never waits behind the archive:
+#   * mail-sync (priority): INBOX, Sent Messages and Drafts, every 5 minutes
+#     and on every IMAP IDLE push. It also uploads anything new that was
+#     filed locally into the other folders (an archived or deleted thread),
+#     so iCloud sees a move from alot within one run; it never downloads them.
+#   * mail-sync-archive (background): every other folder (Archive, Deleted
+#     Messages, Junk, anything else), hourly, at idle CPU and I/O priority,
+#     with its own lock. A fresh machine has its inbox in seconds and fills in
+#     the archive over the following hours.
+# Both lanes share mbsync's per-folder state (SyncState * in each maildir),
+# so `mbsync icloud` — every folder at once — still works by hand. Copying
+# ~/Mail to another machine (timers stopped on both) carries that state, so
+# nothing is downloaded twice.
 #
 # Tags vs folders. notmuch has tags, iCloud has folders, and the phone only
 # sees folders. `mail-sync` reconciles in both directions on every run:
@@ -36,20 +49,37 @@ let
 
   secretTool = "${pkgs.libsecret}/bin/secret-tool";
 
-  mailSync = pkgs.writeShellApplication {
-    name = "mail-sync";
-    runtimeInputs = with pkgs; [ isync notmuch util-linux coreutils gnused ];
-    text = ''
-      export NOTMUCH_CONFIG=${lib.escapeShellArg notmuchConfig}
-      maildir=${lib.escapeShellArg maildir}
+  # The folders the priority lane owns, as mbsync patterns; everything else
+  # is the archive lane's. `Sent*` stands for "Sent Messages" because HM
+  # writes patterns unquoted, and a space would split the name in two.
+  # mbsync's `*` matches INBOX here (INBOX lives under the store's Path), so
+  # the archive lane has to exclude it by name.
+  priorityPatterns = [ "INBOX" "Sent*" "Drafts" ];
 
-      # The timer, IMAP IDLE and a manual run can all fire together.
-      exec 9>"''${XDG_RUNTIME_DIR:-/tmp}/mail-sync.lock"
-      flock -w 900 9
+  # Every lane channel states these itself: HM's group channels take none of
+  # the account-level create/expunge settings.
+  laneChannel = patterns: {
+    inherit patterns;
+    extraConfig = {
+      Create = "Both";
+      Expunge = "Both";
+      Remove = "None";
+      SyncState = "*";
+    };
+  };
 
-      # move QUERY FROM DEST: move the files of messages matching QUERY that
-      # sit in folder FROM ("" = any folder) into folder DEST.
-      move() {
+  # Shared by both lanes. Every `notmuch new` runs right after the
+  # tags → folders pass, under one index lock, so the folders → tags hook
+  # never sees a tag change from alot before its file has been moved — the
+  # window stays seconds long however long the other lane's download runs.
+  mailLib = ''
+    export NOTMUCH_CONFIG=${lib.escapeShellArg notmuchConfig}
+    maildir=${lib.escapeShellArg maildir}
+    run_dir="''${XDG_RUNTIME_DIR:-/tmp}"
+
+    # move QUERY FROM DEST: move the files of messages matching QUERY that
+    # sit in folder FROM ("" = any folder) into folder DEST.
+    move() {
         local query=$1 from=$2 dest="$maildir/$3" f base
         mkdir -p "$dest/cur" "$dest/new" "$dest/tmp"
         while IFS= read -r -d "" f; do
@@ -64,15 +94,61 @@ let
         done < <(notmuch search --exclude=false --output=files --format=text0 -- "$query")
       }
 
-      if [ -d "$maildir/INBOX" ]; then
-        move 'tag:deleted and not ${folder "Deleted Messages"}' "" "Deleted Messages"
-        move 'tag:spam and not tag:deleted and not ${folder "Junk"}' "" "Junk"
-        move '${folder "INBOX"} and not tag:inbox and not tag:deleted and not tag:spam' "INBOX" "Archive"
-        move 'tag:inbox and ${folder "Archive"} and not tag:deleted and not tag:spam' "Archive" "INBOX"
+    # Tags → folders (see the header).
+    file_by_tags() {
+      [ -d "$maildir/INBOX" ] || return 0
+      move 'tag:deleted and not ${folder "Deleted Messages"}' "" "Deleted Messages"
+      move 'tag:spam and not tag:deleted and not ${folder "Junk"}' "" "Junk"
+      move '${folder "INBOX"} and not tag:inbox and not tag:deleted and not tag:spam' "INBOX" "Archive"
+      move 'tag:inbox and ${folder "Archive"} and not tag:deleted and not tag:spam' "Archive" "INBOX"
+    }
+
+    # with_index_lock CMD...: run CMD holding the lock both lanes index under.
+    with_index_lock() {
+      (
+        flock -w 900 8
+        "$@"
+      ) 8>"$run_dir/mail-index.lock"
+    }
+
+    # Folders → tags happen in notmuch's post-new hook.
+    index() {
+      file_by_tags
+      notmuch new --quiet
+    }
+  '';
+
+  mailSync = pkgs.writeShellApplication {
+    name = "mail-sync";
+    runtimeInputs = with pkgs; [ isync notmuch util-linux coreutils gnused ];
+    text = mailLib + ''
+      # The timer, IMAP IDLE and a manual run can all fire together.
+      exec 9>"$run_dir/mail-sync.lock"
+      flock -w 300 9
+
+      with_index_lock file_by_tags
+      mbsync icloud-priority
+      # Upload what alot filed into the archive lane's folders since the last
+      # run, without downloading anything there. Fails harmlessly while the
+      # archive lane holds those folders; it uploads them itself then.
+      mbsync --push-new icloud-archive ||
+        echo "mail-sync: archive folders busy; mail-sync-archive will upload them" >&2
+      with_index_lock index
+    '';
+  };
+
+  mailSyncArchive = pkgs.writeShellApplication {
+    name = "mail-sync-archive";
+    runtimeInputs = with pkgs; [ isync notmuch util-linux coreutils gnused ];
+    text = mailLib + ''
+      exec 9>"$run_dir/mail-sync-archive.lock"
+      if ! flock -n 9; then
+        echo "mail-sync-archive: already running" >&2
+        exit 0
       fi
 
-      mbsync icloud
-      notmuch new --quiet
+      mbsync icloud-archive
+      with_index_lock index
     '';
   };
 
@@ -136,11 +212,14 @@ in
 
       mbsync = {
         enable = true;
-        # "both": the folders mail-sync moves into exist on the server too.
-        create = "both";
-        expunge = "both";
+        # Group `icloud` = channels icloud-priority and icloud-archive (the two
+        # lanes, see the header). `mbsync icloud` runs both, by hand. Create
+        # Both, so the folders mail-sync files into exist on the server too.
         # Notes is Apple Notes' storage, not mail.
-        patterns = [ "*" "!Notes" ];
+        groups.icloud.channels = {
+          priority = laneChannel priorityPatterns;
+          archive = laneChannel ([ "*" "!Notes" ] ++ map (p: "!" + p) priorityPatterns);
+        };
       };
       notmuch.enable = true;
       msmtp.enable = true;
@@ -211,7 +290,7 @@ in
     text/html; ${pkgs.w3m}/bin/w3m -dump -T text/html -O utf-8 %s; copiousoutput; nametemplate=%s.html
   '';
 
-  home.packages = [ mailSync openHtml pkgs.libsecret ];
+  home.packages = [ mailSync mailSyncArchive openHtml pkgs.libsecret ];
 
   services.imapnotify = {
     enable = true;
@@ -221,17 +300,38 @@ in
   };
 
   systemd.user.services.mail-sync = {
-    Unit.Description = "Sync iCloud mail (mbsync) and index it (notmuch)";
+    Unit.Description = "Sync the iCloud inbox (mbsync) and index it (notmuch)";
     Service = {
       Type = "oneshot";
       ExecStart = "${mailSync}/bin/mail-sync";
     };
   };
   systemd.user.timers.mail-sync = {
-    Unit.Description = "Sync iCloud mail every 5 minutes";
+    Unit.Description = "Sync the iCloud inbox every 5 minutes";
     Timer = {
       OnStartupSec = "1min";
       OnUnitActiveSec = "5min";
+    };
+    Install.WantedBy = [ "timers.target" ];
+  };
+
+  # The background lane. Idle CPU and I/O priority keep a long first download
+  # out of the way of the desktop; nothing here limits its network use.
+  systemd.user.services.mail-sync-archive = {
+    Unit.Description = "Sync the iCloud archive folders (mbsync) and index them (notmuch)";
+    Service = {
+      Type = "oneshot";
+      ExecStart = "${mailSyncArchive}/bin/mail-sync-archive";
+      Nice = 19;
+      CPUSchedulingPolicy = "idle";
+      IOSchedulingClass = "idle";
+    };
+  };
+  systemd.user.timers.mail-sync-archive = {
+    Unit.Description = "Sync the iCloud archive folders hourly";
+    Timer = {
+      OnStartupSec = "5min";
+      OnUnitActiveSec = "1h";
     };
     Install.WantedBy = [ "timers.target" ];
   };
