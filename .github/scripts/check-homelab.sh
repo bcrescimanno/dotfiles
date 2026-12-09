@@ -20,8 +20,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 homelab="${HOMELAB_FLAKE:-github:bcrescimanno/homelab-nix}"
 # git+file, not path: only tracked files (as the flake itself sees them), and
-# never the .claude/worktrees checkouts beside them.
-override=(--override-input dotfiles "git+file:$PWD")
+# never the .claude/worktrees checkouts beside them. shallow=1 because CI's
+# checkout is shallow, and without it nix refuses ("revCount is not
+# available") — homelab-nix's lock never needs this input's revCount.
+override=(--override-input dotfiles "git+file:$PWD?shallow=1")
 
 hosts=$(nix eval --raw "${override[@]}" "$homelab#nixosConfigurations" --apply \
   'cs: with builtins; concatStringsSep "\n" (filter
