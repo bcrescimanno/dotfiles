@@ -12,7 +12,7 @@ Apply configuration to the current machine:
 ```
 hms
 ```
-`hms` is defined in `home/hms.nix` and works the same on every machine: it builds from `~/code/dotfiles` if that clone exists (fast-forwarding it first, unless the tree is dirty) and otherwise from GitHub with `--refresh`. The underlying command is:
+`hms` is defined in `home/hms.nix`. **It refuses to run where Home Manager is part of a NixOS system** (celes, terra, liquidark on NixOS, the servers): there homelab-nix layers its own `home-manager.users.brian` modules over these dotfiles, and a standalone switch would build the dotfiles half alone and delete the rest — this once cost liquidark its Konveyor layout and keys. On those hosts, rebuild the system from homelab-nix (`--override-input dotfiles path:$HOME/code/dotfiles` to try local changes). Everywhere else (the Mac, Arch liquidark) it works the same on every machine: it builds from `~/code/dotfiles` if that clone exists (fast-forwarding it first, unless the tree is dirty) and otherwise from GitHub with `--refresh`. The underlying command is:
 ```
 home-manager switch --flake github:bcrescimanno/dotfiles#brian@<machine> --refresh
 ```
