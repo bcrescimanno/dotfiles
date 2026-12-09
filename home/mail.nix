@@ -1,7 +1,8 @@
-# home/mail.nix — iCloud mail in the terminal: alot over notmuch.
+# home/mail.nix — iCloud mail in the terminal: neomutt on a local Maildir.
 #
-#   iCloud IMAP ──mbsync──▶ ~/Mail/icloud (Maildir) ──notmuch──▶ alot
-#   iCloud SMTP ◀──msmtp── alot (compose in $EDITOR)
+#   iCloud IMAP ──mbsync──▶ ~/Mail/icloud (Maildir) ──▶ neomutt
+#                                          └──notmuch──▶ search + `V`
+#   iCloud SMTP ◀──msmtp── neomutt (compose in $EDITOR)
 #
 # Everything is local; nothing needs an account beyond iCloud itself.
 #
@@ -13,15 +14,34 @@
 #
 # then `mail-sync` (or wait for the timer).
 #
+# Folders are the truth, as on iCloud and the phone. neomutt archives,
+# deletes and junks by moving the message's file into Archive, Deleted
+# Messages or Junk; mbsync then uploads it there and expunges it where it was.
+# notmuch is only an index — search (`\`) and the whole-conversation view
+# (`V`) — and nothing is decided from its tags.
+#
+# Keys (index = message list, pager = reading a message). The help line at the
+# top of each screen shows the rest; `?` lists everything.
+#   a        archive this message (index + pager)
+#   A        archive the whole thread (index)
+#   d        delete → Deleted Messages, applied on sync (index + pager)
+#   X        junk → Junk (index + pager)
+#   V        read the whole conversation, your Sent replies included, as one
+#            page (index + pager; read-only, `q` to return)
+#   O        open this message's HTML in the browser (pager)
+#   \        search all mail with a notmuch query (index)
+#   G        sync now (index)
+#   q        in the pager: back to the list, applying any moves
+#
 # Two lanes, so the inbox never waits behind the archive:
 #   * mail-sync (priority): INBOX, Sent Messages and Drafts, every 5 minutes
-#     and on every IMAP IDLE push. When it has filed something from alot into
-#     another folder (an archived or deleted thread), it starts the archive
-#     lane in the background to upload it, rather than touching those folders
-#     itself: mbsync's --push-new still completes downloads an interrupted run
-#     left pending in that folder, which during a first fill is thousands of
-#     messages. Until that upload, the thread is in neither folder on iCloud
-#     (it is only on this disk); in steady state that is under a minute.
+#     and on every IMAP IDLE push. When neomutt has moved something into
+#     another folder, it starts the archive lane in the background to upload
+#     it, rather than touching those folders itself: mbsync's --push-new still
+#     completes downloads an interrupted run left pending in a folder, which
+#     during a first fill is thousands of messages. Until that upload the
+#     message is in neither folder on iCloud (only on this disk); in steady
+#     state that is under a minute.
 #   * mail-sync-archive (background): every other folder (Archive, Deleted
 #     Messages, Junk, anything else), hourly, at idle CPU and I/O priority,
 #     with its own lock. A fresh machine has its inbox in seconds and fills in
@@ -30,28 +50,14 @@
 # so `mbsync icloud` — every folder at once — still works by hand. Copying
 # ~/Mail to another machine (timers stopped on both) carries that state, so
 # nothing is downloaded twice.
-#
-# Tags vs folders. notmuch has tags, iCloud has folders, and the phone only
-# sees folders. `mail-sync` reconciles in both directions on every run:
-#   1. tags → folders, before mbsync: archived (no `inbox` tag) moves INBOX →
-#      Archive, `deleted` → Deleted Messages, `spam` → Junk, and `inbox` on a
-#      message in Archive moves it back. mbsync then makes the server match.
-#   2. folders → tags, after mbsync (notmuch's post-new hook): `inbox`,
-#      `deleted` and `spam` are set from where the message now lives, so a
-#      message archived or deleted on the phone follows here too.
-# Read/replied/flagged need none of this: notmuch writes them into the
-# Maildir flags (synchronize_flags) and mbsync pushes them as IMAP flags.
-# Moved files drop their `,U=<uid>` so mbsync uploads them as new messages
-# instead of tripping over a UID that belongs to another folder.
 { config, pkgs, lib, ... }:
 let
   account = config.accounts.email.accounts.icloud;
   maildir = account.maildir.absPath;
   notmuchConfig = "${config.xdg.configHome}/notmuch/default/config";
-  # notmuch's folder: is relative to the database root (~/Mail).
-  folder = name: ''folder:"icloud/${name}"'';
 
   secretTool = "${pkgs.libsecret}/bin/secret-tool";
+  msmtp = "${pkgs.msmtp}/bin/msmtp --read-envelope-from --read-recipients";
 
   # The folders the priority lane owns, as mbsync patterns; everything else
   # is the archive lane's. `Sent*` stands for "Sent Messages" because HM
@@ -60,6 +66,10 @@ let
   # the archive lane has to exclude it by name.
   priorityPatterns = [ "INBOX" "Sent*" "Drafts" ];
   priorityFolderNames = [ "INBOX" "Sent Messages" "Drafts" ];
+
+  # The folders neomutt lists first, in this order; any other iCloud folder
+  # is listed after them, found at startup (so its name is not in this repo).
+  knownFolders = [ "Archive" "Sent Messages" "Drafts" "Deleted Messages" "Junk" ];
 
   # Every lane channel states these itself: HM's group channels take none of
   # the account-level create/expunge settings.
@@ -73,42 +83,13 @@ let
     };
   };
 
-  # Shared by both lanes. Every `notmuch new` runs right after the
-  # tags → folders pass, under one index lock, so the folders → tags hook
-  # never sees a tag change from alot before its file has been moved — the
-  # window stays seconds long however long the other lane's download runs.
   mailLib = ''
     export NOTMUCH_CONFIG=${lib.escapeShellArg notmuchConfig}
     maildir=${lib.escapeShellArg maildir}
     run_dir="''${XDG_RUNTIME_DIR:-/tmp}"
 
-    # move QUERY FROM DEST: move the files of messages matching QUERY that
-    # sit in folder FROM ("" = any folder) into folder DEST.
-    move() {
-        local query=$1 from=$2 dest="$maildir/$3" f base
-        mkdir -p "$dest/cur" "$dest/new" "$dest/tmp"
-        while IFS= read -r -d "" f; do
-          [ -e "$f" ] || continue
-          case "$f" in "$dest"/*) continue ;; esac
-          if [ -n "$from" ]; then
-            case "$f" in "$maildir/$from"/*) ;; *) continue ;; esac
-          fi
-          base=$(basename "$f" | sed -E 's/,U=[0-9]+//')
-          case "$base" in *:2,*) ;; *) base="$base:2," ;; esac
-          mv -n "$f" "$dest/cur/$base"
-        done < <(notmuch search --exclude=false --output=files --format=text0 -- "$query")
-      }
-
-    # Tags → folders (see the header).
-    file_by_tags() {
-      [ -d "$maildir/INBOX" ] || return 0
-      move 'tag:deleted and not ${folder "Deleted Messages"}' "" "Deleted Messages"
-      move 'tag:spam and not tag:deleted and not ${folder "Junk"}' "" "Junk"
-      move '${folder "INBOX"} and not tag:inbox and not tag:deleted and not tag:spam' "INBOX" "Archive"
-      move 'tag:inbox and ${folder "Archive"} and not tag:deleted and not tag:spam' "Archive" "INBOX"
-    }
-
-    # with_index_lock CMD...: run CMD holding the lock both lanes index under.
+    # with_index_lock CMD...: run CMD holding the lock every `notmuch new`
+    # takes (both lanes and the `V` view), since notmuch allows one writer.
     with_index_lock() {
       (
         flock -w 900 8
@@ -116,46 +97,40 @@ let
       ) 8>"$run_dir/mail-index.lock"
     }
 
-    # Is there a message filed into an archive-lane folder that mbsync has
-    # not uploaded yet? mbsync names every file it has synced `,U=<uid>`;
-    # file_by_tags strips that, so a file without one is still local-only.
+    # Is there a message moved into an archive-lane folder that mbsync has
+    # not uploaded yet? mbsync names every file it has synced `,U=<uid>`; a
+    # file neomutt writes on a move has a fresh name without one.
     pending_upload() {
       find "$maildir" -mindepth 1 -maxdepth 1 -type d \
         ${lib.concatMapStringsSep " " (d: "! -name ${lib.escapeShellArg d}") priorityFolderNames} \
         -exec find {} -type f \( -path '*/cur/*' -o -path '*/new/*' \) ! -name '*,U=*' -print -quit \; |
         grep -q .
     }
-
-    # Folders → tags happen in notmuch's post-new hook.
-    index() {
-      file_by_tags
-      notmuch new --quiet
-    }
   '';
 
   mailSync = pkgs.writeShellApplication {
     name = "mail-sync";
-    runtimeInputs = with pkgs; [ isync notmuch util-linux coreutils gnused findutils gnugrep systemd ];
+    runtimeInputs = with pkgs; [ isync notmuch util-linux coreutils findutils gnugrep systemd ];
     text = mailLib + ''
       # The timer, IMAP IDLE and a manual run can all fire together.
       exec 9>"$run_dir/mail-sync.lock"
       flock -w 300 9
 
-      with_index_lock file_by_tags
       mbsync icloud-priority
-      # Hand what alot filed into the archive lane's folders to that lane (see
-      # the header). Already running, this is a no-op: its loop picks it up.
+      # Hand what neomutt moved into the archive lane's folders to that lane
+      # (see the header). Already running, this is a no-op: its loop picks it
+      # up.
       if pending_upload; then
         systemctl --user start --no-block mail-sync-archive.service ||
           echo "mail-sync: could not start mail-sync-archive; its timer will upload" >&2
       fi
-      with_index_lock index
+      with_index_lock notmuch new --quiet
     '';
   };
 
   mailSyncArchive = pkgs.writeShellApplication {
     name = "mail-sync-archive";
-    runtimeInputs = with pkgs; [ isync notmuch util-linux coreutils gnused findutils gnugrep ];
+    runtimeInputs = with pkgs; [ isync notmuch util-linux coreutils findutils gnugrep ];
     text = mailLib + ''
       exec 9>"$run_dir/mail-sync-archive.lock"
       if ! flock -n 9; then
@@ -163,19 +138,127 @@ let
         exit 0
       fi
 
-      # Repeat while a message filed from alot during the run is still not
-      # uploaded (bounded: a file mbsync keeps refusing must not loop forever).
+      # Repeat while a message moved during the run is still not uploaded
+      # (bounded: a file mbsync keeps refusing must not loop forever).
       for _ in 1 2 3; do
         mbsync icloud-archive
         pending_upload || break
       done
-      with_index_lock index
+      with_index_lock notmuch new --quiet
     '';
   };
 
-  # Thread view `O`: the message's HTML part in the browser. Remote content
-  # (tracking pixels included) loads there, which is why it is a key and not
-  # the default rendering.
+  # `V`: the whole conversation as one page. neomutt pipes the message here;
+  # notmuch finds its thread in every folder (so your replies from Sent
+  # Messages are in it), and each message is printed once, oldest first, with
+  # quoted text dimmed. Read-only: acting happens back in neomutt. The index
+  # is refreshed first (briefly, under the lanes' lock) so a message moved a
+  # moment ago is found where it is now.
+  threadView = pkgs.writers.writePython3Bin "mail-thread-view" {
+    flakeIgnore = [ "E501" ];
+  } ''
+    import email
+    import email.policy
+    import email.utils
+    import os
+    import subprocess
+    import sys
+
+    NOTMUCH = "${pkgs.notmuch}/bin/notmuch"
+    FLOCK = "${pkgs.util-linux}/bin/flock"
+    W3M = "${pkgs.w3m}/bin/w3m"
+    LESS = "${pkgs.less}/bin/less"
+    ME = "${account.address}".lower()
+    ROOT = "${maildir}/"
+    os.environ["NOTMUCH_CONFIG"] = "${notmuchConfig}"
+
+    BOLD, DIM, CYAN, RESET = "\033[1m", "\033[2m", "\033[36m", "\033[0m"
+
+
+    def parse(data):
+        return email.message_from_bytes(data, policy=email.policy.default)
+
+
+    def notmuch(*args):
+        return subprocess.run([NOTMUCH, *args], capture_output=True).stdout
+
+
+    def body(msg):
+        part = msg.get_body(preferencelist=("plain", "html"))
+        if part is None:
+            return "(no text part)"
+        text = part.get_content()
+        if part.get_content_type() == "text/html":
+            text = subprocess.run(
+                [W3M, "-dump", "-T", "text/html", "-O", "utf-8"],
+                input=text.encode(), capture_output=True).stdout.decode("utf-8", "replace")
+        return text.strip()
+
+
+    def render(msg, path):
+        name, addr = email.utils.parseaddr(str(msg.get("From", "")))
+        who = "You" if addr.lower() == ME else (name or addr)
+        where = ""
+        if path and path.startswith(ROOT):
+            where = "  (" + path[len(ROOT):].split("/")[0] + ")"
+        date = str(msg.get("Date") or "")
+        out = [f"{BOLD}{CYAN}{who}{RESET}  {DIM}{date}{where}{RESET}", ""]
+        for line in body(msg).splitlines():
+            out.append(f"{DIM}{line}{RESET}" if line.lstrip().startswith(">") else line)
+        return "\n".join(out)
+
+
+    def when(msg):
+        try:
+            return email.utils.parsedate_to_datetime(str(msg.get("Date"))).timestamp()
+        except (TypeError, ValueError):
+            return 0.0
+
+
+    current = parse(sys.stdin.buffer.read())
+    mid = str(current.get("Message-ID", "")).strip().strip("<>")
+
+    run_dir = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+    subprocess.run([FLOCK, "-w", "10", f"{run_dir}/mail-index.lock",
+                    NOTMUCH, "new", "--quiet"], capture_output=True)
+
+    messages = {}
+    if mid:
+        thread = notmuch("search", "--output=threads", "--exclude=false", f"id:{mid}").decode().strip()
+        if thread:
+            files = notmuch("search", "--output=files", "--format=text0",
+                            "--exclude=false", thread.splitlines()[0]).split(b"\0")
+            for f in files:
+                if not f:
+                    continue
+                path = f.decode("utf-8", "replace")
+                try:
+                    with open(path, "rb") as fh:
+                        msg = parse(fh.read())
+                except OSError:
+                    continue
+                key = str(msg.get("Message-ID", path)).strip()
+                # One copy per message; prefer the one outside Sent/Drafts
+                # only for the folder label, which is the less useful one.
+                messages.setdefault(key, (msg, path))
+    key = str(current.get("Message-ID", "current")).strip()
+    messages.setdefault(key, (current, None))
+
+    ordered = sorted(messages.values(), key=lambda mp: when(mp[0]))
+    subject = str(ordered[0][0].get("Subject", "(no subject)"))
+    rule = DIM + "─" * 72 + RESET
+    page = [f"{BOLD}{subject}{RESET}  {DIM}{len(ordered)} messages{RESET}", rule]
+    for msg, path in ordered:
+        page += [render(msg, path), rule]
+
+    pager = subprocess.Popen([LESS, "-R", "-Ps(q to return) %pb%"],
+                             stdin=subprocess.PIPE)
+    pager.communicate("\n".join(page).encode())
+  '';
+
+  # `O`: the message's HTML part in the browser. Remote content (tracking
+  # pixels included) loads there, which is why it is a key and not the
+  # default rendering.
   openHtml = pkgs.writers.writePython3Bin "mail-open-html" { } ''
     import email
     import email.policy
@@ -190,7 +273,7 @@ let
     if part is None:
         sys.exit("no HTML part in this message")
     fd, path = tempfile.mkstemp(
-        prefix="alot-", suffix=".html", dir=os.environ.get("XDG_RUNTIME_DIR"))
+        prefix="mail-", suffix=".html", dir=os.environ.get("XDG_RUNTIME_DIR"))
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(part.get_content())
     xdg_open = (
@@ -200,6 +283,15 @@ let
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True)
   '';
+
+  # Moves in the index are applied at once (<sync-mailbox>), so the list and
+  # iCloud follow straight away. In the pager they are applied when you leave
+  # it (`q` below), so you can work through several messages in a row.
+  move = folder: {
+    index = "<save-message>=${folder}<enter><sync-mailbox>";
+    pager = "<save-message>=${folder}<enter>";
+  };
+  macro = map: key: action: { map = [ map ]; inherit key action; };
 in
 {
   accounts.email = {
@@ -223,7 +315,7 @@ in
       };
 
       # iCloud's own folder names. Apple's SMTP does not file sent mail, so
-      # alot writes it to Sent Messages and mbsync uploads it.
+      # neomutt writes it to Sent Messages ($record) and mbsync uploads it.
       folders = {
         inbox = "INBOX";
         sent = "Sent Messages";
@@ -235,18 +327,33 @@ in
         enable = true;
         # Group `icloud` = channels icloud-priority and icloud-archive (the two
         # lanes, see the header). `mbsync icloud` runs both, by hand. Create
-        # Both, so the folders mail-sync files into exist on the server too.
+        # Both, so the folders neomutt moves into exist on the server too.
         # Notes is Apple Notes' storage, not mail.
         groups.icloud.channels = {
           priority = laneChannel priorityPatterns;
           archive = laneChannel ([ "*" "!Notes" ] ++ map (p: "!" + p) priorityPatterns);
         };
       };
-      notmuch.enable = true;
       msmtp.enable = true;
-      # Plain msmtp rather than HM's msmtpq default: a failed send should
-      # fail in alot, not sit in a queue nothing flushes.
-      alot.sendMailCommand = "${pkgs.msmtp}/bin/msmtp --read-envelope-from --read-recipients";
+      notmuch = {
+        enable = true;
+        # Search and `V` only; no tag-based mailboxes in the sidebar.
+        neomutt.enable = false;
+      };
+
+      neomutt = {
+        enable = true;
+        # Plain msmtp rather than HM's msmtpq default: a failed send should
+        # fail in neomutt, not sit in a queue nothing flushes.
+        sendMailCommand = msmtp;
+        extraMailboxes = knownFolders;
+        extraConfig = ''
+          # Every other iCloud folder (custom ones), after the known ones.
+          mailboxes `cd ${lib.escapeShellArg maildir} 2>/dev/null && for d in */; do d=''${d%/}; case "$d" in ${
+            lib.concatMapStringsSep "|" lib.escapeShellArg ([ "INBOX" ] ++ knownFolders)
+          }) ;; *) printf '"%s/%s" ' "$PWD" "$d" ;; esac; done`
+        '';
+      };
 
       imapnotify = {
         enable = true;
@@ -258,60 +365,70 @@ in
 
   programs.mbsync.enable = true;
   programs.msmtp.enable = true;
+  programs.notmuch.enable = true;
 
-  programs.notmuch = {
+  programs.neomutt = {
     enable = true;
-    settings = {
-      new.tags = [ "new" ];
-      search.exclude_tags = [ "deleted" "spam" ];
-      maildir.synchronize_flags = true;
+    # Conversations newest first; within one, oldest first.
+    sort = "reverse-last-date-received";
+    sidebar = {
+      enable = true;
+      shortPath = true;
+      width = 24;
     };
-    # Folders → tags, after every sync (see the header).
-    hooks.postNew = ''
-      notmuch tag +sent -- 'tag:new and ${folder "Sent Messages"}'
-      notmuch tag +draft -- 'tag:new and ${folder "Drafts"}'
+    checkStatsInterval = 60;
+    settings = {
+      use_threads = "threads";
+      sort_aux = "date-received";
+      # The conversation's message list stays on screen above the message.
+      pager_index_lines = "8";
+      pager_stop = "yes";
+      # Read means read: no "old" state, no prompts on moves and syncs.
+      mark_old = "no";
+      delete = "yes";
+      confirm_append = "no";
+      wait_key = "no";
+      # mbsync changes the folders underneath; look for that every 30 s.
+      timeout = "30";
+      mail_check = "30";
+      # `\` searches this notmuch database.
+      nm_default_url = "\"notmuch://${config.home.homeDirectory}/Mail\"";
+    };
+    binds = [
+      { map = [ "index" ]; key = "\\\\"; action = "vfolder-from-query"; }
+    ];
+    macros = [
+      (macro "index" "a" (move "Archive").index)
+      (macro "pager" "a" (move "Archive").pager)
+      (macro "index" "A" "<tag-thread><tag-prefix><save-message>=Archive<enter><sync-mailbox>")
+      (macro "index" "X" (move "Junk").index)
+      (macro "pager" "X" (move "Junk").pager)
+      (macro "index" "d" "<delete-message><sync-mailbox>")
+      (macro "index" "V" "<pipe-message>mail-thread-view<enter>")
+      (macro "pager" "V" "<pipe-message>mail-thread-view<enter>")
+      (macro "pager" "O" "<pipe-message>mail-open-html<enter>")
+      (macro "index" "G" "<shell-escape>systemctl --user start --no-block mail-sync.service<enter>")
+      (macro "pager" "q" "<exit><sync-mailbox>")
+    ];
+    extraConfig = ''
+      # Raw message to the `V` and `O` helpers, not neomutt's rendering of it.
+      set pipe_decode = no
+      # Plain text when a message has it, else its HTML through ~/.mailcap.
+      auto_view text/html
+      alternative_order text/plain text/enriched text/html
 
-      notmuch tag +inbox -- '${folder "INBOX"} and not tag:inbox'
-      notmuch tag -inbox -- 'tag:inbox and not ${folder "INBOX"}'
-      notmuch tag +deleted -- '${folder "Deleted Messages"} and not tag:deleted'
-      notmuch tag -deleted -- 'tag:deleted and not ${folder "Deleted Messages"}'
-      notmuch tag +spam -- '${folder "Junk"} and not tag:spam'
-      notmuch tag -spam -- 'tag:spam and not ${folder "Junk"}'
-
-      notmuch tag -new -- tag:new
+      # mbsync files every message under cur/, which neomutt calls "old"
+      # (`O`) when unread; make unread stand out regardless.
+      color index bold default default ~U
     '';
   };
 
-  programs.alot = {
-    enable = true;
-    settings = {
-      initial_command = "search tag:inbox AND NOT tag:killed";
-      auto_remove_unread = true;
-      handle_mouse = true;
-      prefer_plaintext = true;
-      thread_authors_replace_me = true;
-    };
-    bindings = {
-      # Global `d` is bclose and `$` is flush, so delete/junk take capitals.
-      search = {
-        D = "tag deleted; untag inbox";
-        J = "tag spam; untag inbox";
-      };
-      thread = {
-        a = "untag --all inbox; bclose";
-        D = "tag --all deleted; untag --all inbox; bclose";
-        J = "tag --all spam; untag --all inbox; bclose";
-        O = "pipeto --background mail-open-html";
-      };
-    };
-  };
-
-  # HTML-only mail rendered as text inside alot.
+  # HTML-only mail rendered as text inside neomutt.
   home.file.".mailcap".text = ''
     text/html; ${pkgs.w3m}/bin/w3m -dump -T text/html -O utf-8 %s; copiousoutput; nametemplate=%s.html
   '';
 
-  home.packages = [ mailSync mailSyncArchive openHtml pkgs.libsecret ];
+  home.packages = [ mailSync mailSyncArchive threadView openHtml pkgs.libsecret ];
 
   services.imapnotify = {
     enable = true;
