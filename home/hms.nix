@@ -38,6 +38,19 @@
 #     Machines without gh (the Pis) fall back to running unauthenticated, and
 #     can opt in by setting $GITHUB_TOKEN instead.
 #
+# hms refuses to run where Home Manager is part of the NixOS system (celes,
+# terra, liquidark on NixOS, the servers: anything homelab-nix builds). There
+# the real generation is these dotfiles *plus* the home-manager.users.brian
+# modules homelab-nix layers on (Konveyor, the Plasma panel, the Bitwarden
+# autostart, ...), and a standalone switch builds the dotfiles half alone, so it
+# deletes the rest: on 2026-12-09 one cost liquidark its Konveyor layout and
+# keys. Two checks, because either can be the one that runs:
+#
+#   * build time: submoduleSupport.enable is true only in the NixOS-built
+#     generation, whose hms is then nothing but the refusal;
+#   * run time: a NixOS-managed user has a home-manager-<user> system unit,
+#     which catches an hms installed by some earlier standalone generation.
+#
 # home-manager is normally on PATH (programs.home-manager.enable in
 # common.nix), but on a machine that has never switched yet it isn't, so
 # fall back to `nix run` to bootstrap.
@@ -56,7 +69,26 @@
   };
 
   config.programs.zsh.initContent = ''
+    _hms_refuse() {
+      print -u2 -l \
+        "hms: Home Manager on $HOST is part of its NixOS system (homelab-nix)." \
+        "hms: A standalone switch would drop what homelab-nix adds to it" \
+        "hms: (Konveyor, the Plasma panel, ...). Rebuild the system instead:" \
+        "hms:   desktops: sudo nixos-rebuild switch --flake ~/code/homelab-nix#$HOST" \
+        "hms:   servers:  deploy $HOST   (from homelab-nix)" \
+        "hms: To try uncommitted dotfiles, add to nixos-rebuild:" \
+        "hms:   --override-input dotfiles path:$HOME/code/dotfiles"
+      return 1
+    }
+  '' + (if config.submoduleSupport.enable then ''
+    hms() { _hms_refuse; }
+  '' else ''
     hms() {
+      if [[ -e /etc/systemd/system/home-manager-$USER.service ]]; then
+        _hms_refuse
+        return
+      fi
+
       local flake="github:bcrescimanno/dotfiles"
       local repo="$HOME/code/dotfiles"
       local -a refresh=(--refresh)
@@ -95,5 +127,5 @@
           switch --flake "$flake#${config.dotfiles.configName}" "''${refresh[@]}"
       fi
     }
-  '';
+  '');
 }
