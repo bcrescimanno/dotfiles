@@ -34,6 +34,12 @@
 
     in
     {
+      # Only the machines this flake switches on its own: the Mac and the Arch
+      # install. Every NixOS host gets its Home Manager from homelab-nix,
+      # which imports homeModules below and layers its own modules on top, so
+      # a standalone configuration of one of those would be both a trap (a
+      # switch to it deletes what homelab-nix adds) and the wrong thing to
+      # check (a different nixpkgs, and none of homelab-nix's modules).
       homeConfigurations = {
         "brian@liquidark" = mkHome "x86_64-linux" [
           ./machines/liquidark.nix
@@ -42,58 +48,31 @@
         "brian@mac" = mkHome "aarch64-darwin" [
           ./machines/mac.nix
         ];
-
-        "brian@pirateship" = mkHome "aarch64-linux" [
-          ./machines/pirateship.nix
-        ];
-
-        "brian@rivendell" = mkHome "aarch64-linux" [
-          ./machines/rivendell.nix
-        ];
-
-        "brian@mirkwood" = mkHome "aarch64-linux" [
-          ./machines/mirkwood.nix
-        ];
-
-        "brian@terra" = mkHome "x86_64-linux" [
-          ./machines/terra.nix
-        ];
-
-        "brian@orthanc" = mkHome "x86_64-linux" [
-          ./machines/orthanc.nix
-        ];
-
-        "brian@liquidark-nixos" = mkHome "x86_64-linux" [
-          ./machines/liquidark-nixos.nix
-        ];
-
-        "brian@celes" = mkHome "x86_64-linux" [
-          ./machines/celes.nix
-        ];
       };
 
-      # Expose home configurations as checks so `nix flake check` evaluates
-      # them and catches Nix errors (undefined variables, type errors, etc.)
-      # even with --no-build.
+      # The per-host profiles homelab-nix imports, as
+      # `inputs.dotfiles.homeModules.<name>`. This attribute set is the
+      # interface between the repos: renaming or removing an entry breaks
+      # homelab-nix, which .github/scripts/check-homelab.sh catches on the PR.
+      homeModules = {
+        celes = ./machines/celes.nix;
+        liquidark-nixos = ./machines/liquidark-nixos.nix;
+        terra = ./machines/terra.nix;
+        orthanc = ./machines/orthanc.nix;
+        pirateship = ./machines/pirateship.nix;
+        rivendell = ./machines/rivendell.nix;
+        mirkwood = ./machines/mirkwood.nix;
+      };
+
+      # Expose the standalone configurations as checks so `nix flake check`
+      # evaluates them and catches Nix errors (undefined variables, type
+      # errors, etc.) even with --no-build. homeModules are checked through
+      # homelab-nix instead (check-homelab.sh), as they are actually used.
       checks = {
         x86_64-linux."brian@liquidark" =
           self.homeConfigurations."brian@liquidark".activationPackage;
         aarch64-darwin."brian@mac" =
           self.homeConfigurations."brian@mac".activationPackage;
-        aarch64-linux."brian@pirateship" =
-          self.homeConfigurations."brian@pirateship".activationPackage;
-        aarch64-linux."brian@rivendell" =
-          self.homeConfigurations."brian@rivendell".activationPackage;
-        aarch64-linux."brian@mirkwood" =
-          self.homeConfigurations."brian@mirkwood".activationPackage;
-        x86_64-linux."brian@terra" =
-          self.homeConfigurations."brian@terra".activationPackage;
-        x86_64-linux."brian@orthanc" =
-          self.homeConfigurations."brian@orthanc".activationPackage;
-        x86_64-linux."brian@liquidark-nixos" =
-          self.homeConfigurations."brian@liquidark-nixos".activationPackage;
-        x86_64-linux."brian@celes" =
-          self.homeConfigurations."brian@celes".activationPackage;
       };
 
       devShells = forAllSystems (system:

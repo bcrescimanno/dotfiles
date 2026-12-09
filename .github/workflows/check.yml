@@ -31,7 +31,15 @@ jobs:
 
       # The local pre-commit hook only runs `nix flake check --no-build`,
       # which covers x86_64-linux and nothing else. This evaluates every
-      # machine, so an edit that only breaks the Mac or a Pi fails here
-      # instead of turning up the next time that machine runs `hms`.
-      - name: Evaluate every machine
+      # standalone machine, so an edit that only breaks the Mac fails here
+      # instead of turning up the next time it runs `hms`.
+      - name: Evaluate the standalone machines
         run: ./.github/scripts/check-machines.sh
+
+      # The NixOS hosts have no standalone configuration here: their Home
+      # Manager is built by homelab-nix from homeModules plus its own modules.
+      # Evaluate that real profile for each host, with this checkout as
+      # homelab-nix's dotfiles input, so a change that breaks one fails on the
+      # PR instead of on homelab-nix's next lock bump.
+      - name: Evaluate homelab-nix's profile for each NixOS host
+        run: ./.github/scripts/check-homelab.sh

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Evaluate every machine's home-manager configuration.
+# Evaluate every standalone machine's home-manager configuration (the NixOS
+# hosts are checked through homelab-nix by check-homelab.sh).
 #
 # Run by .github/workflows/check.yml on every push, and by update-lock.sh
 # before it accepts a flake.lock update. Works locally too:
