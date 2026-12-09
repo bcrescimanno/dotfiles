@@ -20,6 +20,12 @@
 # notmuch is only an index — search (`\`) and the whole-conversation view
 # (`V`) — and nothing is decided from its tags.
 #
+# List columns: flags, date, sender, [messages in a collapsed thread],
+# subject. The flags column is up to three characters: status (N new,
+# O unread, r replied, ! flagged, D deleted, * tagged), crypto (s/S signed,
+# P encrypted), and you (+ to you alone, T to you and others, C cc'd to
+# you, F from you, L a mailing list).
+#
 # Keys (index = message list, pager = reading a message). The help line at the
 # top of each screen shows the rest; `?` lists everything.
 #   a        archive this message (index + pager)
@@ -28,9 +34,13 @@
 #   X        junk → Junk (index + pager)
 #   V        read the whole conversation, your Sent replies included, as one
 #            page (index + pager; read-only, `q` to return)
+#   U        list this message's links; Enter opens one in the browser
+#            (index + pager)
 #   O        open this message's HTML in the browser (pager)
 #   \        search all mail with a notmuch query (index)
 #   G        sync now (index)
+#   B        show / hide the folder panel; Alt-j / Alt-k move through it,
+#            Alt-o opens the highlighted folder (index + pager)
 #   q        in the pager: back to the list, applying any moves
 #
 # Two lanes, so the inbox never waits behind the archive:
@@ -256,6 +266,30 @@ let
     pager.communicate("\n".join(page).encode())
   '';
 
+  # `U`: the message's links in a list; Enter opens one in the browser and
+  # closes the list. --run-safe runs the opener without a shell, so a URL
+  # can never be interpreted as shell syntax.
+  mailLinks = pkgs.writeShellScriptBin "mail-links" ''
+    exec ${pkgs.urlscan}/bin/urlscan --dedupe --single --run-safe ${lib.escapeShellArg "${pkgs.xdg-utils}/bin/xdg-open {}"}
+  '';
+
+  # The Dracula theme for mutt (MIT). Untouched upstream since 2022, so a
+  # fixed pin costs nothing.
+  dracula = pkgs.fetchFromGitHub {
+    owner = "dracula";
+    repo = "mutt";
+    rev = "3072ba9aa0af9781c1f9d361e4c8e736c1349ed1";
+    hash = "sha256-mn4mGGxt4XG3lm+lBTTQxV73ljBizs+JkHV9qPwfqxg=";
+  };
+
+  # Every displayed message passes through this: it drops the
+  # "[-- Autoview using … --]" banner neomutt prints above rendered HTML,
+  # which has no option of its own. Not anchored: neomutt prefixes its
+  # `[-- … --]` lines with an invisible colour marker (ESC ] 9 ; n BEL).
+  displayFilter = pkgs.writeShellScript "mail-display-filter" ''
+    exec ${pkgs.gnused}/bin/sed -e '/\[-- Autoview using .*--\]$/d'
+  '';
+
   # `O`: the message's HTML part in the browser. Remote content (tracking
   # pixels included) loads there, which is why it is a key and not the
   # default rendering.
@@ -346,12 +380,16 @@ in
         # Plain msmtp rather than HM's msmtpq default: a failed send should
         # fail in neomutt, not sit in a queue nothing flushes.
         sendMailCommand = msmtp;
-        extraMailboxes = knownFolders;
+        # The known folders, then every other iCloud folder (custom ones),
+        # found at startup. One command, because a `mailboxes` with nothing
+        # after it is an error neomutt shows on every folder change — which a
+        # custom-folders-only line was on a machine without custom folders.
         extraConfig = ''
-          # Every other iCloud folder (custom ones), after the known ones.
-          mailboxes `cd ${lib.escapeShellArg maildir} 2>/dev/null && for d in */; do d=''${d%/}; case "$d" in ${
+          mailboxes `m=${lib.escapeShellArg maildir}; for k in ${
+            lib.concatMapStringsSep " " lib.escapeShellArg knownFolders
+          }; do printf '"%s/%s" ' "$m" "$k"; done; cd "$m" 2>/dev/null && for d in */; do d=''${d%/}; case "$d" in ${
             lib.concatMapStringsSep "|" lib.escapeShellArg ([ "INBOX" ] ++ knownFolders)
-          }) ;; *) printf '"%s/%s" ' "$PWD" "$d" ;; esac; done`
+          }|"*") ;; *) printf '"%s/%s" ' "$m" "$d" ;; esac; done`
         '';
       };
 
@@ -383,6 +421,14 @@ in
       # The conversation's message list stays on screen above the message.
       pager_index_lines = "8";
       pager_stop = "yes";
+      # The list's columns: status flags (see the header), date, sender (the
+      # recipient on mail you sent), how many messages a collapsed thread
+      # holds, subject. neomutt's default also had a message number and a
+      # size, which were noise here.
+      index_format = "\"%Z  %{%b %d}  %-22.22F  %?M?[%M] ?%s\"";
+      # No banner over rendered HTML, no `+` at the start of wrapped lines.
+      display_filter = "\"${displayFilter}\"";
+      markers = "no";
       # Read means read: no "old" state, no prompts on moves and syncs.
       mark_old = "no";
       delete = "yes";
@@ -396,6 +442,12 @@ in
     };
     binds = [
       { map = [ "index" ]; key = "\\\\"; action = "vfolder-from-query"; }
+      # The folder panel: B shows/hides it; Alt-j / Alt-k move its
+      # highlight, Alt-o opens the highlighted folder.
+      { map = [ "index" "pager" ]; key = "B"; action = "sidebar-toggle-visible"; }
+      { map = [ "index" "pager" ]; key = "\\ej"; action = "sidebar-next"; }
+      { map = [ "index" "pager" ]; key = "\\ek"; action = "sidebar-prev"; }
+      { map = [ "index" "pager" ]; key = "\\eo"; action = "sidebar-open"; }
     ];
     macros = [
       (macro "index" "a" (move "Archive").index)
@@ -407,19 +459,32 @@ in
       (macro "index" "V" "<pipe-message>mail-thread-view<enter>")
       (macro "pager" "V" "<pipe-message>mail-thread-view<enter>")
       (macro "pager" "O" "<pipe-message>mail-open-html<enter>")
+      (macro "index" "U" "<pipe-message>mail-links<enter>")
+      (macro "pager" "U" "<pipe-message>mail-links<enter>")
       (macro "index" "G" "<shell-escape>systemctl --user start --no-block mail-sync.service<enter>")
       (macro "pager" "q" "<exit><sync-mailbox>")
     ];
     extraConfig = ''
       # Raw message to the `V` and `O` helpers, not neomutt's rendering of it.
       set pipe_decode = no
-      # Plain text when a message has it, else its HTML through ~/.mailcap.
+      # HTML first, rendered to text by w3m (~/.mailcap): most senders' plain
+      # part is an afterthought with markdown-style or bracketed URLs inline.
+      # w3m shows link text only; `U` lists the URLs.
+      # alternative_order appends and the first match wins, and HM has already
+      # set `text/enriched text/plain text`: clear that list first.
       auto_view text/html
-      alternative_order text/plain text/enriched text/html
+      unalternative_order *
+      alternative_order text/html text/plain text/enriched
 
-      # mbsync files every message under cur/, which neomutt calls "old"
-      # (`O`) when unread; make unread stand out regardless.
-      color index bold default default ~U
+      # Dracula, then what it leaves out. mbsync files every message under
+      # cur/, which neomutt calls "old" (`O`) when unread, so the theme's
+      # "new" colour never fires: unread is bold, in its cyan, regardless.
+      source ${dracula}/dracula.muttrc
+      color index bold color117 default ~U
+      color sidebar_new bold color117 default
+      color sidebar_highlight color231 color241
+      color sidebar_indicator color141 color236
+      color sidebar_divider color241 default
     '';
   };
 
@@ -428,7 +493,7 @@ in
     text/html; ${pkgs.w3m}/bin/w3m -dump -T text/html -O utf-8 %s; copiousoutput; nametemplate=%s.html
   '';
 
-  home.packages = [ mailSync mailSyncArchive threadView openHtml pkgs.libsecret ];
+  home.packages = [ mailSync mailSyncArchive threadView mailLinks openHtml pkgs.libsecret ];
 
   services.imapnotify = {
     enable = true;
