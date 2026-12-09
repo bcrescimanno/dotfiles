@@ -15,9 +15,13 @@
 #
 # Two lanes, so the inbox never waits behind the archive:
 #   * mail-sync (priority): INBOX, Sent Messages and Drafts, every 5 minutes
-#     and on every IMAP IDLE push. It also uploads anything new that was
-#     filed locally into the other folders (an archived or deleted thread),
-#     so iCloud sees a move from alot within one run; it never downloads them.
+#     and on every IMAP IDLE push. When it has filed something from alot into
+#     another folder (an archived or deleted thread), it starts the archive
+#     lane in the background to upload it, rather than touching those folders
+#     itself: mbsync's --push-new still completes downloads an interrupted run
+#     left pending in that folder, which during a first fill is thousands of
+#     messages. Until that upload, the thread is in neither folder on iCloud
+#     (it is only on this disk); in steady state that is under a minute.
 #   * mail-sync-archive (background): every other folder (Archive, Deleted
 #     Messages, Junk, anything else), hourly, at idle CPU and I/O priority,
 #     with its own lock. A fresh machine has its inbox in seconds and fills in
@@ -55,6 +59,7 @@ let
   # mbsync's `*` matches INBOX here (INBOX lives under the store's Path), so
   # the archive lane has to exclude it by name.
   priorityPatterns = [ "INBOX" "Sent*" "Drafts" ];
+  priorityFolderNames = [ "INBOX" "Sent Messages" "Drafts" ];
 
   # Every lane channel states these itself: HM's group channels take none of
   # the account-level create/expunge settings.
@@ -111,6 +116,16 @@ let
       ) 8>"$run_dir/mail-index.lock"
     }
 
+    # Is there a message filed into an archive-lane folder that mbsync has
+    # not uploaded yet? mbsync names every file it has synced `,U=<uid>`;
+    # file_by_tags strips that, so a file without one is still local-only.
+    pending_upload() {
+      find "$maildir" -mindepth 1 -maxdepth 1 -type d \
+        ${lib.concatMapStringsSep " " (d: "! -name ${lib.escapeShellArg d}") priorityFolderNames} \
+        -exec find {} -type f \( -path '*/cur/*' -o -path '*/new/*' \) ! -name '*,U=*' -print -quit \; |
+        grep -q .
+    }
+
     # Folders → tags happen in notmuch's post-new hook.
     index() {
       file_by_tags
@@ -120,7 +135,7 @@ let
 
   mailSync = pkgs.writeShellApplication {
     name = "mail-sync";
-    runtimeInputs = with pkgs; [ isync notmuch util-linux coreutils gnused ];
+    runtimeInputs = with pkgs; [ isync notmuch util-linux coreutils gnused findutils gnugrep systemd ];
     text = mailLib + ''
       # The timer, IMAP IDLE and a manual run can all fire together.
       exec 9>"$run_dir/mail-sync.lock"
@@ -128,18 +143,19 @@ let
 
       with_index_lock file_by_tags
       mbsync icloud-priority
-      # Upload what alot filed into the archive lane's folders since the last
-      # run, without downloading anything there. Fails harmlessly while the
-      # archive lane holds those folders; it uploads them itself then.
-      mbsync --push-new icloud-archive ||
-        echo "mail-sync: archive folders busy; mail-sync-archive will upload them" >&2
+      # Hand what alot filed into the archive lane's folders to that lane (see
+      # the header). Already running, this is a no-op: its loop picks it up.
+      if pending_upload; then
+        systemctl --user start --no-block mail-sync-archive.service ||
+          echo "mail-sync: could not start mail-sync-archive; its timer will upload" >&2
+      fi
       with_index_lock index
     '';
   };
 
   mailSyncArchive = pkgs.writeShellApplication {
     name = "mail-sync-archive";
-    runtimeInputs = with pkgs; [ isync notmuch util-linux coreutils gnused ];
+    runtimeInputs = with pkgs; [ isync notmuch util-linux coreutils gnused findutils gnugrep ];
     text = mailLib + ''
       exec 9>"$run_dir/mail-sync-archive.lock"
       if ! flock -n 9; then
@@ -147,7 +163,12 @@ let
         exit 0
       fi
 
-      mbsync icloud-archive
+      # Repeat while a message filed from alot during the run is still not
+      # uploaded (bounded: a file mbsync keeps refusing must not loop forever).
+      for _ in 1 2 3; do
+        mbsync icloud-archive
+        pending_upload || break
+      done
       with_index_lock index
     '';
   };
