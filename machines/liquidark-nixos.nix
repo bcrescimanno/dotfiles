@@ -26,12 +26,8 @@
     yazi
   ];
 
-  # The music share on erebor (NFS, mounted by the system). force replaces an
-  # existing link, but never a real directory.
-  home.file."Music" = {
-    source = config.lib.file.mkOutOfStoreSymlink "/mnt/erebor/media/music";
-    force = true;
-  };
+  # ~/Music (the erebor share) is declared in homelab-nix's hosts/liquidark.nix,
+  # beside the NFS mount it points into.
 
   services.mpd = {
     enable = true;
