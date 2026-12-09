@@ -18,9 +18,14 @@ home-manager switch --flake github:bcrescimanno/dotfiles#brian@<machine> --refre
 ```
 `hms` authenticates its GitHub fetches, because nix resolves `github:` flake refs through `api.github.com` and that allows only 60 requests an hour per IP unauthenticated — a budget a shared or NAT'd network burns through on its own. It takes the token from `$GITHUB_TOKEN`, falling back to `gh auth token`, and passes it to nix via a function-scoped `NIX_CONFIG` so it never touches disk or the nix store. With no token available it runs unauthenticated, as it always did. Note that this covers `hms` only — `nix develop`, `nix flake check`, and the pre-commit hook still use the unauthenticated pool.
 
-Check every machine, including the Mac and the Pis (evaluation is cross-platform even though building isn't):
+Check the standalone machines, including the Mac (evaluation is cross-platform even though building isn't):
 ```
 ./.github/scripts/check-machines.sh
+```
+Check the NixOS hosts — homelab-nix's real profile for each, with this checkout as its `dotfiles` input (point `HOMELAB_FLAKE` at a local homelab-nix to test both repos' changes together):
+```
+./.github/scripts/check-homelab.sh
+HOMELAB_FLAKE=git+file:$HOME/code/homelab-nix ./.github/scripts/check-homelab.sh
 ```
 Check only the current system:
 ```
@@ -57,19 +62,26 @@ Machine configs in `machines/` compose `home/` modules:
 
 ### Machines
 
-| Config | System | Profile |
-|---|---|---|
-| `brian@liquidark` | x86_64-linux | common + arch + terminal + firefox + xdg + qsynth + wayland + red-tools + greeter |
-| `brian@liquidark-nixos` | x86_64-linux | common + terminal + firefox + red-tools + xdg + qsynth (NixOS + Plasma 6, via homelab-nix; on trial beside the Arch install) |
-| `brian@celes` | x86_64-linux | common + terminal (NixOS + Plasma 6, via homelab-nix) |
-| `brian@terra` | x86_64-linux | common (NixOS, via homelab-nix) |
-| `brian@orthanc` | x86_64-linux | common + dev-tools + headless |
-| `brian@mac` | aarch64-darwin | common + darwin + dev-tools + terminal |
-| `brian@pirateship` | aarch64-linux | common + dev-tools + headless |
-| `brian@rivendell` | aarch64-linux | common + headless |
-| `brian@mirkwood` | aarch64-linux | common + headless |
+Two kinds of machine, and the flake exposes each differently:
 
-Adding a machine means three edits: a file in `machines/` (including `dotfiles.configName`), and both a `homeConfigurations` and a `checks` entry in `flake.nix`. The `checks` entry is what makes CI validate it.
+- **Standalone** (`homeConfigurations`, switched with `hms`): the Mac and the Arch install.
+- **NixOS hosts** (`homeModules`, imported by homelab-nix as `inputs.dotfiles.homeModules.<name>`): homelab-nix builds their Home Manager as part of the system and layers its own `home-manager.users.brian` modules (Konveyor, the Plasma panel, ...) on top. They deliberately have **no** standalone configuration: switching to one would delete what homelab-nix adds, and checking one would test a profile that never runs.
+
+| Output | System | Profile |
+|---|---|---|
+| `homeConfigurations."brian@liquidark"` | x86_64-linux | common + arch + terminal + firefox + xdg + qsynth + wayland + red-tools + greeter |
+| `homeConfigurations."brian@mac"` | aarch64-darwin | common + darwin + dev-tools + terminal |
+| `homeModules.liquidark-nixos` | x86_64-linux | common + terminal + firefox + red-tools + xdg + qsynth (NixOS + Plasma 6; on trial beside the Arch install) |
+| `homeModules.celes` | x86_64-linux | common + terminal + firefox (NixOS + Plasma 6) |
+| `homeModules.terra` | x86_64-linux | common (NixOS) |
+| `homeModules.orthanc` | x86_64-linux | common + dev-tools + headless |
+| `homeModules.pirateship` | aarch64-linux | common + dev-tools + headless |
+| `homeModules.rivendell` | aarch64-linux | common + headless |
+| `homeModules.mirkwood` | aarch64-linux | common + headless |
+
+`homeModules` is the interface between the two repos: renaming or removing an entry breaks homelab-nix, which `check-homelab.sh` catches on the PR.
+
+Adding a standalone machine means three edits: a file in `machines/` (including `dotfiles.configName`), and both a `homeConfigurations` and a `checks` entry in `flake.nix`. The `checks` entry is what makes CI validate it. Adding a NixOS host means a file in `machines/` and a `homeModules` entry; homelab-nix imports it, and `check-homelab.sh` finds the new host on its own.
 
 ### Config Files
 
@@ -158,11 +170,11 @@ a stale entry there silently overrides the one home-manager writes.
 
 Two workflows, both driven by scripts in `.github/scripts/` that also run locally.
 
-**`check.yml`** runs `check-machines.sh` on every push to `main`, on pull requests, and on demand. It evaluates all seven machines, so an edit that only breaks the Mac or a Pi fails here rather than surfacing the next time that machine runs `hms`.
+**`check.yml`** runs `check-machines.sh` and `check-homelab.sh` on every push to `main`, on pull requests, and on demand. The first evaluates the standalone machines, so an edit that only breaks the Mac fails here rather than at its next `hms`. The second evaluates homelab-nix's real profile for every NixOS host (its nixpkgs, its home-manager, its layered modules) with the PR's dotfiles substituted, so an edit that breaks celes or a Pi fails here rather than on homelab-nix's next lock bump.
 
 **`update-lock.yml`** runs `update-lock.sh` at 09:00 UTC nightly (and on `workflow_dispatch`), then commits the new `flake.lock` straight to `main`. Combined with `hms` using `--refresh`, running `hms` on any machine picks up the latest packages without anyone updating the lock by hand.
 
-`update-lock.sh` only keeps an update that still evaluates — it validates with the same `check-machines.sh`. If the combined update fails it retries with only `nixpkgs`, then only `home-manager`, and pushes the first that works. If none do, nothing is pushed and the workflow fails (GitHub emails on failed scheduled runs).
+`update-lock.sh` only keeps an update that still evaluates — it validates with the same `check-machines.sh`. It does not need `check-homelab.sh`: homelab-nix makes this flake's nixpkgs and home-manager follow its own, so this lock never reaches the NixOS hosts. If the combined update fails it retries with only `nixpkgs`, then only `home-manager`, and pushes the first that works. If none do, nothing is pushed and the workflow fails (GitHub emails on failed scheduled runs).
 
 Note that the nightly job's own push does not trigger `check.yml`: GitHub does not fire workflows for pushes made with `GITHUB_TOKEN`. That's fine, since `update-lock.sh` has already run the same check before pushing.
 
@@ -174,7 +186,7 @@ PRs merge through auto-merge: open the PR, then arm it and GitHub merges once `c
 ```
 gh pr merge <n> --auto --squash   # or --merge to keep a PR's commits separate
 ```
-Admins (the repo owner) can bypass the ruleset, so a direct push to `main` still works. Prefer a PR, so CI covers the Mac and the Pis first.
+Admins (the repo owner) can bypass the ruleset, so a direct push to `main` still works. Prefer a PR, so CI covers the Mac and the NixOS hosts first.
 
 The nightly lock job can't be a bypass actor (GitHub only allows the Actions app as one on organization repos), and a PR opened with `GITHUB_TOKEN` never triggers `check.yml`. So `update-lock.yml` attests its own check instead. It pushes the commit to a scratch `update-lock/<run id>` branch, creates a passing `check` run on it from the result `update-lock.sh` already got, fast-forwards `main`, and deletes the branch. If the nightly push starts getting rejected, look there first.
 
