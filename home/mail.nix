@@ -299,8 +299,15 @@ in
     path = [ pkgs.bash ];
   };
 
+  # Both sync services are `keep-old` for sd-switch (what Home Manager uses
+  # to apply unit changes): a switch must never restart a sync in flight. It
+  # would kill it, then start it again and wait for that run to finish, and
+  # a first sync takes hours — on 2026-12-09 that hung a nixos-rebuild until
+  # Home Manager's activation timed out. An idle oneshot has nothing to keep,
+  # so the new definition simply applies from the next run.
   systemd.user.services.mail-sync = {
     Unit.Description = "Sync the iCloud inbox (mbsync) and index it (notmuch)";
+    Unit.X-SwitchMethod = "keep-old";
     Service = {
       Type = "oneshot";
       ExecStart = "${mailSync}/bin/mail-sync";
@@ -319,6 +326,7 @@ in
   # out of the way of the desktop; nothing here limits its network use.
   systemd.user.services.mail-sync-archive = {
     Unit.Description = "Sync the iCloud archive folders (mbsync) and index them (notmuch)";
+    Unit.X-SwitchMethod = "keep-old";
     Service = {
       Type = "oneshot";
       ExecStart = "${mailSyncArchive}/bin/mail-sync-archive";
