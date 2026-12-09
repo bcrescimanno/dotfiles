@@ -55,6 +55,7 @@ Machine configs in `machines/` compose `home/` modules:
 - `home/terminal.nix` — all graphical machines: Ghostty, Halloy, Vesktop
 - `home/xdg.nix` — liquidark: default apps and standard folders
 - `home/qsynth.nix` — liquidark: start/stop scripts Lutris runs around EverQuest
+- `home/mail.nix` — celes, liquidark-nixos: iCloud mail in alot (mbsync → notmuch → alot, msmtp out). The app-specific password lives in the desktop's Secret Service (KWallet), stored once with `secret-tool store --label='iCloud mail' service icloud-mail`. `mail-sync` (5-min timer + IMAP IDLE) turns archive/delete/spam tags into iCloud folder moves before syncing and re-derives those tags from folders after, so the phone and alot agree; the header explains both directions
 - `home/wayland.nix` — Linux/Wayland only: Hyprland, Quickshell, Mako, wleave, uwsm, elephant
 - `home/dev-tools.nix` — dev packages (gcc, nodejs, python3, etc.) — not used on Arch to avoid conflicts with system packages
 - `home/headless.nix` — headless/server profile: minimal server tools only
@@ -71,8 +72,8 @@ Two kinds of machine, and the flake exposes each differently:
 |---|---|---|
 | `homeConfigurations."brian@liquidark"` | x86_64-linux | common + arch + terminal + firefox + xdg + qsynth + wayland + red-tools + greeter |
 | `homeConfigurations."brian@mac"` | aarch64-darwin | common + darwin + dev-tools + terminal |
-| `homeModules.liquidark-nixos` | x86_64-linux | common + terminal + firefox + red-tools + xdg + qsynth (NixOS + Plasma 6; on trial beside the Arch install) |
-| `homeModules.celes` | x86_64-linux | common + terminal + firefox (NixOS + Plasma 6) |
+| `homeModules.liquidark-nixos` | x86_64-linux | common + terminal + firefox + red-tools + xdg + qsynth + mail (NixOS + Plasma 6; on trial beside the Arch install) |
+| `homeModules.celes` | x86_64-linux | common + terminal + firefox + mail (NixOS + Plasma 6) |
 | `homeModules.terra` | x86_64-linux | common (NixOS) |
 | `homeModules.orthanc` | x86_64-linux | common + dev-tools + headless |
 | `homeModules.pirateship` | aarch64-linux | common + dev-tools + headless |

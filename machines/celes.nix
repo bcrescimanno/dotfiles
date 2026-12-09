@@ -17,6 +17,7 @@
     ../home/common.nix
     ../home/terminal.nix
     ../home/firefox.nix
+    ../home/mail.nix
   ];
 
   dotfiles.configName = "brian@celes";
