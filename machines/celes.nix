@@ -63,4 +63,14 @@
   '';
 
   home.file.".config/rmpc/config.ron".source = ../.config/rmpc/config.ron;
+
+  # The panel runs at 200%, where the shared 13pt (terminal.nix) is too large.
+  # Appended, because Ghostty takes the last font-size. One size serves every
+  # screen, so text is smaller on an external at a lower scale. No decoration
+  # at all: no titlebar from KWin or from GTK. (Moved from homelab-nix's
+  # hosts/celes.nix, which appended to this file from the other repo.)
+  home.file.".config/ghostty/config".text = lib.mkAfter ''
+    font-size = 11
+    window-decoration = none
+  '';
 }
