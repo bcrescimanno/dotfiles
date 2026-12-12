@@ -58,6 +58,7 @@
         celes = ./machines/celes.nix;
         liquidark-nixos = ./machines/liquidark-nixos.nix;
         terra = ./machines/terra.nix;
+        aurynna = ./machines/aurynna.nix;
         orthanc = ./machines/orthanc.nix;
         pirateship = ./machines/pirateship.nix;
         rivendell = ./machines/rivendell.nix;
